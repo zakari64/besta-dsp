@@ -16,6 +16,29 @@ function getSupportedMimeType(): string {
   return candidates.find((t) => MediaRecorder.isTypeSupported(t)) ?? '';
 }
 
+async function getRearStream(width: number, height: number): Promise<MediaStream> {
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { exact: 'environment' }, width: { ideal: width }, height: { ideal: height } },
+      audio: true,
+    });
+  } catch {
+    return await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'environment', width: { ideal: width }, height: { ideal: height } },
+      audio: true,
+    });
+  }
+}
+
+function attachStream(video: HTMLVideoElement, stream: MediaStream): Promise<void> {
+  return new Promise((resolve) => {
+    video.srcObject = stream;
+    video.onloadedmetadata = () => {
+      video.play().then(resolve).catch(resolve);
+    };
+  });
+}
+
 interface Props {
   onRecorded: (blob: Blob, durationMs: number) => void;
 }
@@ -39,6 +62,7 @@ export function VideoRecorder({ onRecorded }: Props) {
   const stopStream = useCallback(() => {
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
   }, []);
 
   const clearTimer = useCallback(() => {
@@ -67,15 +91,13 @@ export function VideoRecorder({ onRecorded }: Props) {
   }, [clearTimer, stopStream]);
 
   const startRecording = useCallback(async () => {
+    stopStream();
     setErrorMsg('');
     chunksRef.current = [];
 
     let stream: MediaStream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: true,
-      });
+      stream = await getRearStream(1280, 720);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Camera/mic access denied');
       setRecState('error');
@@ -84,10 +106,7 @@ export function VideoRecorder({ onRecorded }: Props) {
 
     streamRef.current = stream;
 
-    if (videoRef.current) {
-      videoRef.current.srcObject = stream;
-      await videoRef.current.play();
-    }
+    if (videoRef.current) await attachStream(videoRef.current, stream);
 
     const mimeType = getSupportedMimeType();
     const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
@@ -102,12 +121,11 @@ export function VideoRecorder({ onRecorded }: Props) {
       stopStream();
     };
 
-    recorder.start(250); // collect chunks every 250 ms
+    recorder.start(250);
     startTimeRef.current = Date.now();
     setSecondsLeft(DURATION_SECS);
     setRecState('recording');
 
-    // Countdown and auto-stop at 30 s
     timerRef.current = setInterval(() => {
       setSecondsLeft((s) => {
         if (s <= 1) {
@@ -152,20 +170,25 @@ export function VideoRecorder({ onRecorded }: Props) {
 
       {recState === 'recording' && (
         <div className="space-y-3">
-          <div className="relative overflow-hidden rounded-xl bg-black">
-            <video ref={videoRef} className="w-full" playsInline muted autoPlay />
-            {/* Recording indicator */}
+          {/* aspect-video prevents the container collapsing before metadata loads */}
+          <div className="relative aspect-video overflow-hidden rounded-xl bg-black">
+            <video
+              ref={videoRef}
+              className="h-full w-full object-cover"
+              playsInline
+              muted
+              autoPlay
+              {...{ 'webkit-playsinline': 'true' }}
+            />
             <div className="absolute left-3 top-3 flex items-center gap-1.5 rounded-full bg-black/60 px-2.5 py-1">
               <Circle className="size-2.5 fill-red-500 text-red-500" />
               <span className="text-xs font-semibold text-white">REC</span>
             </div>
-            {/* Countdown */}
             <div className="absolute right-3 top-3 rounded-full bg-black/60 px-2.5 py-1 text-xs font-semibold tabular-nums text-white">
               {secondsLeft}s
             </div>
           </div>
 
-          {/* Progress bar */}
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
             <div
               className="h-full rounded-full bg-destructive transition-all duration-1000"
@@ -182,13 +205,14 @@ export function VideoRecorder({ onRecorded }: Props) {
 
       {recState === 'done' && previewUrl && (
         <div className="space-y-3">
-          <div className="overflow-hidden rounded-xl bg-black">
+          <div className="aspect-video overflow-hidden rounded-xl bg-black">
             <video
               ref={previewRef}
               src={previewUrl}
-              className="w-full"
+              className="h-full w-full object-cover"
               controls
               playsInline
+              {...{ 'webkit-playsinline': 'true' }}
             />
           </div>
           <div className="flex items-center justify-between">

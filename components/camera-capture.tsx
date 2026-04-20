@@ -11,6 +11,30 @@ interface Props {
 
 type CameraState = 'idle' | 'active' | 'captured' | 'error';
 
+async function getRearStream(width: number, height: number): Promise<MediaStream> {
+  // Try exact rear-facing first (Android); fall back for iOS/desktop
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { exact: 'environment' }, width: { ideal: width }, height: { ideal: height } },
+      audio: false,
+    });
+  } catch {
+    return await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'environment', width: { ideal: width }, height: { ideal: height } },
+      audio: false,
+    });
+  }
+}
+
+function attachStream(video: HTMLVideoElement, stream: MediaStream): Promise<void> {
+  return new Promise((resolve) => {
+    video.srcObject = stream;
+    video.onloadedmetadata = () => {
+      video.play().then(resolve).catch(resolve);
+    };
+  });
+}
+
 export function CameraCapture({ onCapture, hint }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -22,26 +46,22 @@ export function CameraCapture({ onCapture, hint }: Props) {
   const stopStream = useCallback(() => {
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
   }, []);
 
   const startCamera = useCallback(async () => {
+    stopStream();
     setErrorMsg('');
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
-        audio: false,
-      });
+      const stream = await getRearStream(1920, 1080);
       streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
-      }
+      if (videoRef.current) await attachStream(videoRef.current, stream);
       setState('active');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Camera access denied');
       setState('error');
     }
-  }, []);
+  }, [stopStream]);
 
   const capturePhoto = useCallback(() => {
     const video = videoRef.current;
@@ -65,7 +85,6 @@ export function CameraCapture({ onCapture, hint }: Props) {
     setState('idle');
   }, []);
 
-  // Cleanup stream on unmount
   useEffect(() => () => stopStream(), [stopStream]);
 
   return (
@@ -85,13 +104,16 @@ export function CameraCapture({ onCapture, hint }: Props) {
 
       {state === 'active' && (
         <div className="space-y-3">
-          <div className="relative overflow-hidden rounded-xl bg-black">
+          {/* aspect-video prevents the container collapsing before metadata loads */}
+          <div className="relative aspect-video overflow-hidden rounded-xl bg-black">
             <video
               ref={videoRef}
-              className="w-full"
+              className="h-full w-full object-cover"
               playsInline
               muted
               autoPlay
+              // iOS Safari requires this as a DOM attribute
+              {...{ 'webkit-playsinline': 'true' }}
             />
           </div>
           <Button onClick={capturePhoto} className="w-full" size="lg">
