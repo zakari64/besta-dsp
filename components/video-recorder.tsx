@@ -16,28 +16,81 @@ function getSupportedMimeType(): string {
   return candidates.find((t) => MediaRecorder.isTypeSupported(t)) ?? '';
 }
 
-async function getRearStream(width: number, height: number): Promise<MediaStream> {
+// ── Stream acquisition (mirrors camera-capture logic) ────────────────────────
+
+type LegacyNav = Navigator & {
+  webkitGetUserMedia?: (c: MediaStreamConstraints, ok: (s: MediaStream) => void, err: (e: Error) => void) => void;
+  mozGetUserMedia?: (c: MediaStreamConstraints, ok: (s: MediaStream) => void, err: (e: Error) => void) => void;
+};
+
+function legacyGetUserMedia(constraints: MediaStreamConstraints): Promise<MediaStream> {
+  const nav = navigator as LegacyNav;
+  const fn = nav.webkitGetUserMedia ?? nav.mozGetUserMedia;
+  if (!fn) return Promise.reject(new Error('getUserMedia not supported'));
+  return new Promise((resolve, reject) => fn.call(navigator, constraints, resolve, reject));
+}
+
+async function getStream(): Promise<MediaStream> {
+  const constraints: MediaStreamConstraints = {
+    video: { facingMode: 'environment' },
+    audio: true,
+  };
+
+  if (navigator.mediaDevices?.getUserMedia) {
+    try {
+      return await navigator.mediaDevices.getUserMedia(constraints);
+    } catch {
+      return await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+    }
+  }
+
   try {
-    return await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { exact: 'environment' }, width: { ideal: width }, height: { ideal: height } },
-      audio: true,
-    });
+    return await legacyGetUserMedia(constraints);
   } catch {
-    return await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: 'environment', width: { ideal: width }, height: { ideal: height } },
-      audio: true,
-    });
+    return await legacyGetUserMedia({ video: true, audio: true });
   }
 }
 
+// ── Attach with black-screen watchdog ────────────────────────────────────────
+
 function attachStream(video: HTMLVideoElement, stream: MediaStream): Promise<void> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     video.srcObject = stream;
+
     video.onloadedmetadata = () => {
       video.play().then(resolve).catch(resolve);
     };
+
+    const watchdog = setTimeout(() => {
+      if ((video.videoWidth ?? 0) === 0) reject(new Error('BLANK_STREAM'));
+    }, 2000);
+
+    video.onplay = () => {
+      if ((video.videoWidth ?? 0) > 0) clearTimeout(watchdog);
+    };
   });
 }
+
+// ── Canvas mirror (fallback for blank <video> on old WebView) ────────────────
+
+function startCanvasMirror(video: HTMLVideoElement, canvas: HTMLCanvasElement): () => void {
+  const ctx = canvas.getContext('2d');
+  let rafId: number;
+
+  const paint = () => {
+    if (video.readyState >= 2 && ctx) {
+      canvas.width = video.videoWidth || canvas.offsetWidth;
+      canvas.height = video.videoHeight || canvas.offsetHeight;
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    }
+    rafId = requestAnimationFrame(paint);
+  };
+
+  rafId = requestAnimationFrame(paint);
+  return () => cancelAnimationFrame(rafId);
+}
+
+// ── Component ────────────────────────────────────────────────────────────────
 
 interface Props {
   onRecorded: (blob: Blob, durationMs: number) => void;
@@ -48,18 +101,23 @@ type RecorderState = 'idle' | 'recording' | 'done' | 'error';
 export function VideoRecorder({ onRecorded }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const previewRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<BlobPart[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const startTimeRef = useRef<number>(0);
+  const cancelMirrorRef = useRef<(() => void) | null>(null);
 
   const [recState, setRecState] = useState<RecorderState>('idle');
+  const [useCanvasFallback, setUseCanvasFallback] = useState(false);
   const [secondsLeft, setSecondsLeft] = useState(DURATION_SECS);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
 
   const stopStream = useCallback(() => {
+    cancelMirrorRef.current?.();
+    cancelMirrorRef.current = null;
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
@@ -84,20 +142,19 @@ export function VideoRecorder({ onRecorded }: Props) {
   const stopRecording = useCallback(() => {
     clearTimer();
     const recorder = recorderRef.current;
-    if (recorder && recorder.state !== 'inactive') {
-      recorder.stop();
-    }
+    if (recorder && recorder.state !== 'inactive') recorder.stop();
     stopStream();
   }, [clearTimer, stopStream]);
 
   const startRecording = useCallback(async () => {
     stopStream();
     setErrorMsg('');
+    setUseCanvasFallback(false);
     chunksRef.current = [];
 
     let stream: MediaStream;
     try {
-      stream = await getRearStream(1280, 720);
+      stream = await getStream();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Camera/mic access denied');
       setRecState('error');
@@ -106,7 +163,26 @@ export function VideoRecorder({ onRecorded }: Props) {
 
     streamRef.current = stream;
 
-    if (videoRef.current) await attachStream(videoRef.current, stream);
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+
+    if (video) {
+      try {
+        await attachStream(video, stream);
+      } catch (err) {
+        if (err instanceof Error && err.message === 'BLANK_STREAM' && canvas) {
+          video.srcObject = stream;
+          void video.play().catch(() => null);
+          setUseCanvasFallback(true);
+          cancelMirrorRef.current = startCanvasMirror(video, canvas);
+        } else {
+          setErrorMsg(err instanceof Error ? err.message : 'Stream failed');
+          setRecState('error');
+          stopStream();
+          return;
+        }
+      }
+    }
 
     const mimeType = getSupportedMimeType();
     const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
@@ -142,6 +218,7 @@ export function VideoRecorder({ onRecorded }: Props) {
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setPreviewUrl(null);
     setSecondsLeft(DURATION_SECS);
+    setUseCanvasFallback(false);
     setRecState('idle');
   }, [previewUrl]);
 
@@ -170,15 +247,18 @@ export function VideoRecorder({ onRecorded }: Props) {
 
       {recState === 'recording' && (
         <div className="space-y-3">
-          {/* aspect-video prevents the container collapsing before metadata loads */}
           <div className="relative aspect-video overflow-hidden rounded-xl bg-black">
             <video
               ref={videoRef}
-              className="h-full w-full object-cover"
+              className={`h-full w-full object-cover ${useCanvasFallback ? 'invisible absolute' : ''}`}
               playsInline
               muted
               autoPlay
               {...{ 'webkit-playsinline': 'true' }}
+            />
+            <canvas
+              ref={canvasRef}
+              className={`h-full w-full object-cover ${useCanvasFallback ? '' : 'hidden'}`}
             />
             <div className="absolute left-3 top-3 flex items-center gap-1.5 rounded-full bg-black/60 px-2.5 py-1">
               <Circle className="size-2.5 fill-red-500 text-red-500" />
