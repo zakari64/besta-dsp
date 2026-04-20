@@ -6,7 +6,6 @@ import {
 } from '@/lib/fleet-data';
 import {
   AlertTriangle,
-  BatteryCharging,
   CheckCircle2,
   Clock,
   Gauge,
@@ -14,6 +13,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { VanIllustration } from '@/components/van-illustration';
 
 export const dynamic = 'force-dynamic';
 
@@ -118,8 +118,11 @@ function VehicleCard({ vehicle }: { vehicle: VehicleStatus }) {
       {/* SoC color accent bar at top */}
       <div className={`absolute inset-x-0 top-0 h-[3px] ${cfg.band}`} />
 
+      {/* eSprinter illustration */}
+      <VanIllustration className={`-mx-1 mt-1 w-full ${cfg.text}`} />
+
       {/* VIN + badge */}
-      <div className="mt-1 flex items-start justify-between gap-3">
+      <div className="mt-2 flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
             Vehicle ID
