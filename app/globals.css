@@ -71,26 +71,29 @@
   --animate-pulse-ring: pulse-ring 2s ease-in-out infinite;
 }
 
-/* ── Light fallback (rarely used — app is always dark) ───────────────────────── */
+/* ── Light mode (premium SaaS look) ─────────────────────────────────────────── */
 
 :root {
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.129 0.042 264.695);
+  /* Slightly off-white so pure white cards visually float */
+  --background: oklch(0.978 0.003 247);
+  --foreground: oklch(0.13 0.02 265);
+  /* Pure white cards — contrast against the off-white bg */
   --card: oklch(1 0 0);
-  --card-foreground: oklch(0.129 0.042 264.695);
+  --card-foreground: oklch(0.13 0.02 265);
   --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.129 0.042 264.695);
+  --popover-foreground: oklch(0.13 0.02 265);
+  /* Electric Emerald as primary in both modes */
   --primary: oklch(0.696 0.17 162.48);
   --primary-foreground: oklch(0.07 0 0);
-  --secondary: oklch(0.968 0.007 247.896);
-  --secondary-foreground: oklch(0.208 0.042 265.755);
-  --muted: oklch(0.968 0.007 247.896);
-  --muted-foreground: oklch(0.554 0.046 257.417);
-  --accent: oklch(0.968 0.007 247.896);
-  --accent-foreground: oklch(0.208 0.042 265.755);
+  --secondary: oklch(0.96 0.005 247);
+  --secondary-foreground: oklch(0.13 0.02 265);
+  --muted: oklch(0.95 0.005 247);
+  --muted-foreground: oklch(0.50 0.02 257);
+  --accent: oklch(0.95 0.005 247);
+  --accent-foreground: oklch(0.13 0.02 265);
   --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.929 0.013 255.508);
-  --input: oklch(0.929 0.013 255.508);
+  --border: oklch(0.91 0.008 247);
+  --input: oklch(0.91 0.008 247);
   --ring: oklch(0.696 0.17 162.48);
   --chart-1: oklch(0.646 0.222 41.116);
   --chart-2: oklch(0.6 0.118 184.704);
