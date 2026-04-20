@@ -12,80 +12,42 @@ interface Props {
 type CameraState = 'idle' | 'active' | 'captured' | 'error';
 
 // ── Stream acquisition ────────────────────────────────────────────────────────
-// Older Samsung WebView may not expose navigator.mediaDevices; fall through
-// the legacy prefixed APIs before giving up.
 
-type LegacyNav = Navigator & {
-  webkitGetUserMedia?: (c: MediaStreamConstraints, ok: (s: MediaStream) => void, err: (e: Error) => void) => void;
-  mozGetUserMedia?: (c: MediaStreamConstraints, ok: (s: MediaStream) => void, err: (e: Error) => void) => void;
-};
-
-function legacyGetUserMedia(constraints: MediaStreamConstraints): Promise<MediaStream> {
-  const nav = navigator as LegacyNav;
-  const fn = nav.webkitGetUserMedia ?? nav.mozGetUserMedia;
-  if (!fn) return Promise.reject(new Error('getUserMedia not supported'));
-  return new Promise((resolve, reject) => fn.call(navigator, constraints, resolve, reject));
-}
-
-async function getStream(audio: boolean): Promise<MediaStream> {
-  const constraints: MediaStreamConstraints = {
-    video: { facingMode: 'environment' },
-    audio,
-  };
-
-  // Modern API
-  if (navigator.mediaDevices?.getUserMedia) {
-    try {
-      return await navigator.mediaDevices.getUserMedia(constraints);
-    } catch {
-      // Fall through to bare video:true as last resort
-      return await navigator.mediaDevices.getUserMedia({ video: true, audio });
-    }
-  }
-
-  // Legacy prefixed API (old Android WebView / Firefox)
+async function getStream(): Promise<MediaStream> {
+  // No ideal/exact constraints — iOS and Android both handle plain facingMode
   try {
-    return await legacyGetUserMedia(constraints);
+    return await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'environment' },
+      audio: false,
+    });
   } catch {
-    return await legacyGetUserMedia({ video: true, audio });
+    // Last resort: any camera
+    return await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
   }
 }
 
-// ── Stream attachment with black-screen watchdog ──────────────────────────────
+// ── Safe play ────────────────────────────────────────────────────────────────
+// iOS play() returns a Promise that rejects if the element isn't ready.
+// We resolve on both fulfillment and rejection — the stream is still usable.
 
-function attachStream(video: HTMLVideoElement, stream: MediaStream): Promise<void> {
-  return new Promise((resolve, reject) => {
-    video.srcObject = stream;
+function safePlay(video: HTMLVideoElement): Promise<void> {
+  return new Promise((resolve) => {
+    // Already playing
+    if (!video.paused) { resolve(); return; }
 
-    const onMeta = () => {
-      video.play().then(resolve).catch(resolve);
-    };
+    const onPlay = () => { video.removeEventListener('playing', onPlay); resolve(); };
+    video.addEventListener('playing', onPlay);
 
-    video.onloadedmetadata = onMeta;
-
-    // Watchdog: if videoWidth is still 0 after 2 s, the stream is frozen
-    const watchdog = setTimeout(() => {
-      if ((video.videoWidth ?? 0) === 0) {
-        reject(new Error('BLANK_STREAM'));
-      }
-    }, 2000);
-
-    // Clear watchdog if metadata arrived in time with a real frame
-    video.onplay = () => {
-      if ((video.videoWidth ?? 0) > 0) clearTimeout(watchdog);
-    };
+    const result = video.play();
+    if (result instanceof Promise) result.catch(() => resolve());
   });
 }
 
-// ── Canvas paint loop (fallback for blank <video> on old WebView) ────────────
+// ── Canvas mirror (black-screen fallback) ────────────────────────────────────
 
-function startCanvasMirror(
-  video: HTMLVideoElement,
-  canvas: HTMLCanvasElement,
-): () => void {
+function startCanvasMirror(video: HTMLVideoElement, canvas: HTMLCanvasElement): () => void {
   const ctx = canvas.getContext('2d');
   let rafId: number;
-
   const paint = () => {
     if (video.readyState >= 2 && ctx) {
       canvas.width = video.videoWidth || canvas.offsetWidth;
@@ -94,7 +56,6 @@ function startCanvasMirror(
     }
     rafId = requestAnimationFrame(paint);
   };
-
   rafId = requestAnimationFrame(paint);
   return () => cancelAnimationFrame(rafId);
 }
@@ -102,10 +63,12 @@ function startCanvasMirror(
 // ── Component ────────────────────────────────────────────────────────────────
 
 export function CameraCapture({ onCapture, hint }: Props) {
+  // videoRef is always mounted so it's never null when we need it
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const cancelMirrorRef = useRef<(() => void) | null>(null);
+  const watchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [state, setState] = useState<CameraState>('idle');
   const [useCanvasFallback, setUseCanvasFallback] = useState(false);
@@ -113,13 +76,18 @@ export function CameraCapture({ onCapture, hint }: Props) {
   const [errorMsg, setErrorMsg] = useState('');
 
   const stopStream = useCallback(() => {
+    if (watchdogRef.current) { clearTimeout(watchdogRef.current); watchdogRef.current = null; }
     cancelMirrorRef.current?.();
     cancelMirrorRef.current = null;
+    // Stop every track explicitly — iOS holds camera hardware until all tracks are stopped
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
-    if (videoRef.current) videoRef.current.srcObject = null;
+    const video = videoRef.current;
+    if (video) { video.srcObject = null; video.load(); }
   }, []);
 
+  // Called directly from the button's onClick — must stay synchronous up to getUserMedia
+  // so iOS considers it a user-gesture-initiated call
   const startCamera = useCallback(async () => {
     stopStream();
     setErrorMsg('');
@@ -127,7 +95,7 @@ export function CameraCapture({ onCapture, hint }: Props) {
 
     let stream: MediaStream;
     try {
-      stream = await getStream(false);
+      stream = await getStream(); // getUserMedia IS the first await — gesture chain intact
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Camera access denied');
       setState('error');
@@ -135,29 +103,28 @@ export function CameraCapture({ onCapture, hint }: Props) {
     }
 
     streamRef.current = stream;
-    setState('active');
 
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
+    const video = videoRef.current!; // always in DOM — never null
+    // Assign srcObject before any state change so iOS has the stream before render
+    video.srcObject = stream;
 
-    if (!video) return;
-
-    try {
-      await attachStream(video, stream);
-      // Video element is live — no canvas needed
-    } catch (err) {
-      if (err instanceof Error && err.message === 'BLANK_STREAM' && canvas) {
-        // Hard reset: re-attach stream directly and mirror to canvas
-        video.srcObject = stream;
-        void video.play().catch(() => null);
+    // Watchdog: if videoWidth stays 0 for 2 s, fall back to canvas mirror
+    watchdogRef.current = setTimeout(() => {
+      if ((video.videoWidth ?? 0) === 0 && canvasRef.current) {
         setUseCanvasFallback(true);
-        cancelMirrorRef.current = startCanvasMirror(video, canvas);
-      } else {
-        setErrorMsg(err instanceof Error ? err.message : 'Stream failed');
-        setState('error');
-        stopStream();
+        cancelMirrorRef.current = startCanvasMirror(video, canvasRef.current);
       }
-    }
+    }, 2000);
+
+    video.onloadedmetadata = () => {
+      if (watchdogRef.current && (video.videoWidth ?? 0) > 0) {
+        clearTimeout(watchdogRef.current);
+        watchdogRef.current = null;
+      }
+      void safePlay(video);
+    };
+
+    setState('active');
   }, [stopStream]);
 
   const capturePhoto = useCallback(() => {
@@ -166,7 +133,6 @@ export function CameraCapture({ onCapture, hint }: Props) {
     if (!canvas) return;
 
     if (useCanvasFallback) {
-      // Canvas is already painting live frames — just snapshot it
       const dataUrl = canvas.toDataURL('image/jpeg', 0.95);
       setCapturedUrl(dataUrl);
       setState('captured');
@@ -180,7 +146,6 @@ export function CameraCapture({ onCapture, hint }: Props) {
     canvas.height = video.videoHeight;
     const ctx = canvas.getContext('2d')!;
     ctx.drawImage(video, 0, 0);
-
     const dataUrl = canvas.toDataURL('image/jpeg', 0.95);
     setCapturedUrl(dataUrl);
     setState('captured');
@@ -200,6 +165,7 @@ export function CameraCapture({ onCapture, hint }: Props) {
     <div className="space-y-3">
       {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
 
+      {/* Idle tap target */}
       {state === 'idle' && (
         <button
           type="button"
@@ -211,30 +177,29 @@ export function CameraCapture({ onCapture, hint }: Props) {
         </button>
       )}
 
-      {state === 'active' && (
-        <div className="space-y-3">
-          <div className="relative aspect-video overflow-hidden rounded-xl bg-black">
-            {/* Hidden when canvas fallback is active */}
-            <video
-              ref={videoRef}
-              className={`h-full w-full object-cover ${useCanvasFallback ? 'invisible absolute' : ''}`}
-              playsInline
-              muted
-              autoPlay
-              {...{ 'webkit-playsinline': 'true' }}
-            />
-            {/* Canvas fallback — shown only when video element is blank */}
-            <canvas
-              ref={canvasRef}
-              className={`h-full w-full object-cover ${useCanvasFallback ? '' : 'hidden'}`}
-            />
-          </div>
-          <Button onClick={capturePhoto} className="w-full" size="lg">
-            <Camera className="mr-2 size-5" />
-            Capture photo
-          </Button>
+      {/* Viewfinder — video element always in DOM so ref is never null on iOS */}
+      <div className={state === 'active' ? 'space-y-3' : 'hidden'}>
+        {/* min-h ensures container never collapses to 0; no overflow:hidden that clips iOS video */}
+        <div className="relative min-h-[240px] w-full rounded-xl bg-black" style={{ aspectRatio: '16/9' }}>
+          <video
+            ref={videoRef}
+            className={`h-full w-full rounded-xl object-cover ${useCanvasFallback ? 'invisible absolute inset-0' : ''}`}
+            playsInline
+            muted
+            autoPlay
+            // webkit-playsinline must be a real DOM attribute for iOS Safari
+            {...({ 'webkit-playsinline': '' } as Record<string, string>)}
+          />
+          <canvas
+            ref={canvasRef}
+            className={`h-full w-full rounded-xl object-cover ${useCanvasFallback ? '' : 'hidden'}`}
+          />
         </div>
-      )}
+        <Button onClick={capturePhoto} className="w-full" size="lg">
+          <Camera className="mr-2 size-5" />
+          Capture photo
+        </Button>
+      </div>
 
       {state === 'captured' && capturedUrl && (
         <div className="space-y-3">
