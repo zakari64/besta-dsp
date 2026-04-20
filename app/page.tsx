@@ -41,22 +41,14 @@ type SubmitPhase = 'idle' | 'uploading' | 'saving' | 'success' | 'error';
 
 // ── Sub-components ────────────────────────────────────────────────────────────
 
-function SectionHeader({
-  step,
-  title,
-  done,
-}: {
-  step: number;
-  title: string;
-  done: boolean;
-}) {
+function SectionHeader({ step, title, done }: { step: number; title: string; done: boolean }) {
   return (
     <div className="flex items-center gap-3">
       <div
-        className={`flex size-7 shrink-0 items-center justify-center rounded-full text-xs font-bold transition-colors ${
+        className={`flex size-8 shrink-0 items-center justify-center rounded-full text-xs font-bold transition-all duration-300 ${
           done
-            ? 'bg-primary text-primary-foreground'
-            : 'bg-muted text-muted-foreground'
+            ? 'bg-emerald-500 text-black shadow-[0_0_14px_rgb(16_185_129/0.4)]'
+            : 'border border-white/10 bg-white/[0.04] text-white/30'
         }`}
       >
         {done ? <CheckCircle2 className="size-4" /> : step}
@@ -66,22 +58,22 @@ function SectionHeader({
   );
 }
 
-// Full-screen overlay shown during both upload phases
 function SyncOverlay({ phase }: { phase: 'uploading' | 'saving' }) {
   return (
-    <div className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-4 bg-background/90 backdrop-blur-sm">
-      <Loader2 className="size-10 animate-spin text-primary" />
+    <div className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-5 bg-background/95 backdrop-blur-md">
+      <div className="flex size-16 items-center justify-center rounded-2xl bg-emerald-500/10 ring-1 ring-emerald-500/30">
+        <Loader2 className="size-7 animate-spin text-emerald-400" />
+      </div>
       <div className="text-center">
         <p className="text-base font-semibold text-foreground">
           {phase === 'uploading' ? 'Uploading video…' : 'Saving record…'}
         </p>
-        <p className="mt-0.5 text-sm text-muted-foreground">Syncing to depot</p>
+        <p className="mt-1 text-sm text-muted-foreground">Syncing to depot</p>
       </div>
     </div>
   );
 }
 
-// Full-screen success view
 function SuccessScreen({
   state,
   result,
@@ -93,40 +85,34 @@ function SuccessScreen({
 }) {
   return (
     <main className="flex min-h-screen flex-col items-center justify-center bg-background p-6">
-      <div className="w-full max-w-xs space-y-6 text-center">
-        <div className="mx-auto flex size-20 items-center justify-center rounded-full bg-primary/10">
-          <Truck className="size-9 text-primary" />
+      <div className="w-full max-w-xs space-y-8 text-center animate-slide-up">
+        {/* Emerald icon with glow */}
+        <div className="mx-auto flex size-24 items-center justify-center rounded-full bg-emerald-500/10 ring-1 ring-emerald-500/20 shadow-[0_0_48px_rgb(16_185_129/0.15)]">
+          <Truck className="size-10 text-emerald-400" />
         </div>
 
         <div>
-          <h1 className="text-3xl font-bold tracking-tight text-foreground">
-            Bonne route&nbsp;!
-          </h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Inspection saved to depot
-          </p>
+          <h1 className="text-4xl font-bold tracking-tight text-foreground">Bonne route&nbsp;!</h1>
+          <p className="mt-2 text-sm text-muted-foreground">Inspection synced to depot</p>
         </div>
 
-        <div className="rounded-xl border border-border bg-card p-4 text-left">
-          <dl className="space-y-2">
-            {state.vin && (
-              <Row label="VIN" value={state.vin} mono />
-            )}
+        <div className="rounded-2xl border border-border bg-card p-5 text-left">
+          <dl className="space-y-2.5">
+            {state.vin && <Row label="VIN" value={state.vin} mono />}
             {state.odometer !== null && (
               <Row label="Odometer" value={`${state.odometer.toLocaleString()} km`} />
             )}
-            {state.soc !== null && (
-              <Row label="Battery SoC" value={`${state.soc}%`} />
-            )}
-            <Row
-              label="Record ID"
-              value={result.inspectionId.slice(0, 8) + '…'}
-              mono
-            />
+            {state.soc !== null && <Row label="Battery SoC" value={`${state.soc}%`} />}
+            <Row label="Record ID" value={result.inspectionId.slice(0, 8) + '…'} mono />
           </dl>
         </div>
 
-        <Button className="w-full" size="lg" onClick={onReset}>
+        <Button
+          onClick={onReset}
+          variant="outline"
+          className="w-full h-12 border-white/10 bg-white/[0.04] text-foreground hover:bg-white/[0.08]"
+          size="lg"
+        >
           <RefreshCcw className="mr-2 size-4" />
           New Check‑In
         </Button>
@@ -135,21 +121,11 @@ function SuccessScreen({
   );
 }
 
-function Row({
-  label,
-  value,
-  mono = false,
-}: {
-  label: string;
-  value: string;
-  mono?: boolean;
-}) {
+function Row({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
   return (
     <div className="flex items-baseline justify-between gap-2">
       <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd
-        className={`text-right text-xs font-medium text-foreground ${mono ? 'font-mono' : ''}`}
-      >
+      <dd className={`text-right text-xs font-medium text-foreground ${mono ? 'font-mono' : ''}`}>
         {value}
       </dd>
     </div>
@@ -162,12 +138,8 @@ export default function DriverCheckIn() {
   const [state, setState] = useState<CheckInState>(INITIAL_STATE);
   const [ocrPending, setOcrPending] = useState(false);
   const [ocrError, setOcrError] = useState('');
-
-  // Editable OCR fields — driver can correct mis-reads before upload
   const [editOdometer, setEditOdometer] = useState('');
   const [editSoc, setEditSoc] = useState('');
-
-  // Submit state machine
   const [submitPhase, setSubmitPhase] = useState<SubmitPhase>('idle');
   const [submitError, setSubmitError] = useState('');
   const [submitResult, setSubmitResult] = useState<SubmitResult | null>(null);
@@ -175,7 +147,6 @@ export default function DriverCheckIn() {
   // ── Handlers ────────────────────────────────────────────────────────────────
 
   function onScanVin() {
-    // TODO: integrate @zxing/browser or native BarcodeDetector API
     alert('Scan VIN — camera scanner coming next sprint');
   }
 
@@ -183,7 +154,6 @@ export default function DriverCheckIn() {
     setState((s) => ({ ...s, dashPhotoUrl: dataUrl }));
     setOcrPending(true);
     setOcrError('');
-
     try {
       const reading: DashboardReading = await extractDashboardData(dataUrl);
       setState((s) => ({
@@ -219,25 +189,17 @@ export default function DriverCheckIn() {
     if (!state.videoBlob) return;
     setSubmitError('');
     setSubmitPhase('uploading');
-
     try {
       const result = await submitInspection(
-        {
-          vin: state.vin,
-          odometer: state.odometer,
-          soc: state.soc,
-          videoBlob: state.videoBlob,
-        },
+        { vin: state.vin, odometer: state.odometer, soc: state.soc, videoBlob: state.videoBlob },
         (phase) => setSubmitPhase(phase)
       );
       setSubmitResult(result);
       setSubmitPhase('success');
     } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : 'Upload failed — check your connection and try again';
-      setSubmitError(msg);
+      setSubmitError(
+        err instanceof Error ? err.message : 'Upload failed — check your connection and try again'
+      );
       setSubmitPhase('error');
     }
   }
@@ -261,72 +223,71 @@ export default function DriverCheckIn() {
   const readyToSubmit = dashDone && videoDone;
   const isSyncing = submitPhase === 'uploading' || submitPhase === 'saving';
 
-  // ── Render ───────────────────────────────────────────────────────────────────
-
-  // Success screen replaces the entire page
   if (submitPhase === 'success' && submitResult) {
-    return (
-      <SuccessScreen state={state} result={submitResult} onReset={resetAll} />
-    );
+    return <SuccessScreen state={state} result={submitResult} onReset={resetAll} />;
   }
 
   return (
     <>
-      {/* Sync overlay blocks interaction during upload */}
       {isSyncing && <SyncOverlay phase={submitPhase as 'uploading' | 'saving'} />}
 
-      <main className="min-h-screen bg-background p-4 pb-12">
-        <div className="mx-auto max-w-md space-y-5">
+      <main className="min-h-screen bg-background p-4 pb-16">
+        <div className="mx-auto max-w-md space-y-4">
 
-          {/* Header */}
-          <div className="space-y-0.5 pt-2">
-            <h1 className="text-2xl font-semibold tracking-tight text-foreground">
-              Driver Check‑In
-            </h1>
-            <p className="text-sm text-muted-foreground">
-              Chain of custody — pre-departure
-            </p>
-          </div>
+          {/* ── Header ──────────────────────────────────────────────────────── */}
+          <header className="flex items-center gap-3 pb-2 pt-4">
+            <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/10 ring-1 ring-emerald-500/20">
+              <Truck className="size-5 text-emerald-400" />
+            </div>
+            <div>
+              <h1 className="text-lg font-bold tracking-tight text-foreground">BESTA Fleet</h1>
+              <p className="text-[10px] uppercase tracking-widest text-muted-foreground">
+                Chain of Custody · Pre-departure
+              </p>
+            </div>
+          </header>
 
-          {/* ── Step 1: VIN ──────────────────────────────────────────────── */}
-          <section className="space-y-3 rounded-xl border border-border bg-card p-4">
+          {/* ── Step 1: VIN ─────────────────────────────────────────────────── */}
+          <section className="space-y-4 rounded-2xl border border-border bg-card p-5 animate-fade-in">
             <SectionHeader step={1} title="Vehicle VIN" done={vinDone} />
-            <Button onClick={onScanVin} className="w-full" variant="outline">
+            <Button
+              onClick={onScanVin}
+              className="h-11 w-full border-emerald-500/25 bg-emerald-500/[0.06] text-emerald-400 hover:bg-emerald-500/[0.12] hover:border-emerald-500/40"
+              variant="outline"
+            >
               <QrCode className="mr-2 size-4" />
               Scan VIN barcode
             </Button>
             {state.vin && (
-              <p className="rounded-md bg-muted px-3 py-2 font-mono text-xs text-foreground">
+              <p className="rounded-xl border border-border bg-muted/40 px-3 py-2 font-mono text-xs text-foreground">
                 {state.vin}
               </p>
             )}
           </section>
 
-          {/* ── Step 2: Dashboard + OCR ───────────────────────────────────── */}
-          <section className="space-y-4 rounded-xl border border-border bg-card p-4">
+          {/* ── Step 2: Dashboard photo + OCR ───────────────────────────────── */}
+          <section className="space-y-4 rounded-2xl border border-border bg-card p-5 animate-fade-in">
             <SectionHeader step={2} title="Dashboard photo" done={dashDone} />
 
             <CameraCapture
               onCapture={onDashPhotoCapture}
-              hint="Point at the odometer and battery % — hold steady for 2 s before capturing."
+              hint="Point at the odometer and battery % — hold steady before capturing."
             />
 
             {ocrPending && (
               <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                <Loader2 className="size-4 animate-spin" />
+                <Loader2 className="size-4 animate-spin text-emerald-500" />
                 Reading dashboard…
               </div>
             )}
 
-            {ocrError && (
-              <p className="text-sm text-destructive">{ocrError}</p>
-            )}
+            {ocrError && <p className="text-sm text-destructive">{ocrError}</p>}
 
             {!ocrPending && state.dashPhotoUrl && (
-              <div className="space-y-3">
+              <div className="space-y-3 animate-slide-up">
                 <div className="grid grid-cols-2 gap-3">
-                  <label className="space-y-1">
-                    <span className="text-xs font-medium text-muted-foreground">
+                  <label className="space-y-1.5">
+                    <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
                       Odometer (km)
                     </span>
                     <input
@@ -335,11 +296,11 @@ export default function DriverCheckIn() {
                       onChange={(e) => setEditOdometer(e.target.value)}
                       onBlur={commitOcrEdits}
                       placeholder="e.g. 12345"
-                      className="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                      className="h-10 w-full rounded-xl border border-border bg-white/[0.04] px-3 text-sm text-foreground placeholder:text-muted-foreground/50 focus:border-emerald-500/40 focus:outline-none focus:ring-2 focus:ring-emerald-500/15 transition-colors"
                     />
                   </label>
-                  <label className="space-y-1">
-                    <span className="text-xs font-medium text-muted-foreground">
+                  <label className="space-y-1.5">
+                    <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
                       Battery SoC (%)
                     </span>
                     <input
@@ -350,7 +311,7 @@ export default function DriverCheckIn() {
                       onChange={(e) => setEditSoc(e.target.value)}
                       onBlur={commitOcrEdits}
                       placeholder="e.g. 85"
-                      className="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                      className="h-10 w-full rounded-xl border border-border bg-white/[0.04] px-3 text-sm text-foreground placeholder:text-muted-foreground/50 focus:border-emerald-500/40 focus:outline-none focus:ring-2 focus:ring-emerald-500/15 transition-colors"
                     />
                   </label>
                 </div>
@@ -363,11 +324,11 @@ export default function DriverCheckIn() {
             )}
           </section>
 
-          {/* ── Step 3: Walkaround video ──────────────────────────────────── */}
-          <section className="space-y-4 rounded-xl border border-border bg-card p-4">
+          {/* ── Step 3: 360° video ──────────────────────────────────────────── */}
+          <section className="space-y-4 rounded-2xl border border-border bg-card p-5 animate-fade-in">
             <SectionHeader step={3} title="360° walkaround video" done={videoDone} />
             <p className="text-xs text-muted-foreground">
-              Walk around all four sides — auto-stops after 30 s.
+              Walk all four sides — auto-stops after 30 s.
             </p>
             <VideoRecorder onRecorded={onVideoRecorded} />
             {state.videoDurationMs && (
@@ -377,22 +338,19 @@ export default function DriverCheckIn() {
             )}
           </section>
 
-          {/* ── Summary + submit ──────────────────────────────────────────── */}
+          {/* ── Summary + submit ─────────────────────────────────────────────── */}
           {readyToSubmit && (
-            <section className="space-y-4 rounded-xl border border-primary/20 bg-primary/5 p-4">
-              <p className="text-xs font-medium text-primary">Ready to submit</p>
+            <section className="space-y-4 rounded-2xl border border-emerald-500/20 bg-emerald-500/[0.04] p-5 animate-slide-up">
+              <p className="text-[11px] font-bold uppercase tracking-widest text-emerald-400">
+                Ready to sync
+              </p>
 
-              <dl className="space-y-1.5">
+              <dl className="space-y-2">
                 {state.vin && <Row label="VIN" value={state.vin} mono />}
                 {state.odometer !== null && (
-                  <Row
-                    label="Odometer"
-                    value={`${state.odometer.toLocaleString()} km`}
-                  />
+                  <Row label="Odometer" value={`${state.odometer.toLocaleString()} km`} />
                 )}
-                {state.soc !== null && (
-                  <Row label="Battery SoC" value={`${state.soc}%`} />
-                )}
+                {state.soc !== null && <Row label="Battery SoC" value={`${state.soc}%`} />}
                 {state.videoBlob && (
                   <Row
                     label="Video"
@@ -401,16 +359,15 @@ export default function DriverCheckIn() {
                 )}
               </dl>
 
-              {/* Error banner */}
               {submitPhase === 'error' && (
-                <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3">
+                <div className="flex items-start gap-2 rounded-xl border border-destructive/25 bg-destructive/10 p-3">
                   <AlertCircle className="mt-0.5 size-4 shrink-0 text-destructive" />
                   <p className="text-xs text-destructive">{submitError}</p>
                 </div>
               )}
 
               <Button
-                className="w-full"
+                className="h-12 w-full rounded-xl bg-emerald-500 text-sm font-semibold text-black shadow-[0_0_24px_rgb(16_185_129/0.25)] transition-all hover:bg-emerald-400 hover:shadow-[0_0_32px_rgb(16_185_129/0.35)] active:bg-emerald-600 disabled:opacity-50"
                 size="lg"
                 onClick={handleSubmit}
                 disabled={isSyncing}
@@ -426,6 +383,7 @@ export default function DriverCheckIn() {
               </Button>
             </section>
           )}
+
         </div>
       </main>
     </>
