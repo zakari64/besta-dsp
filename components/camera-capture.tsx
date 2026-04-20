@@ -7,6 +7,7 @@ import { Camera, RotateCcw } from 'lucide-react';
 interface Props {
   onCapture: (dataUrl: string) => void;
   hint?: string;
+  fullHeight?: boolean;
 }
 
 type CameraState = 'idle' | 'active' | 'captured' | 'error';
@@ -14,30 +15,23 @@ type CameraState = 'idle' | 'active' | 'captured' | 'error';
 // ── Stream acquisition ────────────────────────────────────────────────────────
 
 async function getStream(): Promise<MediaStream> {
-  // No ideal/exact constraints — iOS and Android both handle plain facingMode
   try {
     return await navigator.mediaDevices.getUserMedia({
       video: { facingMode: 'environment' },
       audio: false,
     });
   } catch {
-    // Last resort: any camera
     return await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
   }
 }
 
 // ── Safe play ────────────────────────────────────────────────────────────────
-// iOS play() returns a Promise that rejects if the element isn't ready.
-// We resolve on both fulfillment and rejection — the stream is still usable.
 
 function safePlay(video: HTMLVideoElement): Promise<void> {
   return new Promise((resolve) => {
-    // Already playing
     if (!video.paused) { resolve(); return; }
-
     const onPlay = () => { video.removeEventListener('playing', onPlay); resolve(); };
     video.addEventListener('playing', onPlay);
-
     const result = video.play();
     if (result instanceof Promise) result.catch(() => resolve());
   });
@@ -62,8 +56,7 @@ function startCanvasMirror(video: HTMLVideoElement, canvas: HTMLCanvasElement): 
 
 // ── Component ────────────────────────────────────────────────────────────────
 
-export function CameraCapture({ onCapture, hint }: Props) {
-  // videoRef is always mounted so it's never null when we need it
+export function CameraCapture({ onCapture, hint, fullHeight = false }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -79,15 +72,12 @@ export function CameraCapture({ onCapture, hint }: Props) {
     if (watchdogRef.current) { clearTimeout(watchdogRef.current); watchdogRef.current = null; }
     cancelMirrorRef.current?.();
     cancelMirrorRef.current = null;
-    // Stop every track explicitly — iOS holds camera hardware until all tracks are stopped
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
     const video = videoRef.current;
     if (video) { video.srcObject = null; video.load(); }
   }, []);
 
-  // Called directly from the button's onClick — must stay synchronous up to getUserMedia
-  // so iOS considers it a user-gesture-initiated call
   const startCamera = useCallback(async () => {
     stopStream();
     setErrorMsg('');
@@ -95,7 +85,7 @@ export function CameraCapture({ onCapture, hint }: Props) {
 
     let stream: MediaStream;
     try {
-      stream = await getStream(); // getUserMedia IS the first await — gesture chain intact
+      stream = await getStream();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Camera access denied');
       setState('error');
@@ -103,12 +93,9 @@ export function CameraCapture({ onCapture, hint }: Props) {
     }
 
     streamRef.current = stream;
-
-    const video = videoRef.current!; // always in DOM — never null
-    // Assign srcObject before any state change so iOS has the stream before render
+    const video = videoRef.current!;
     video.srcObject = stream;
 
-    // Watchdog: if videoWidth stays 0 for 2 s, fall back to canvas mirror
     watchdogRef.current = setTimeout(() => {
       if ((video.videoWidth ?? 0) === 0 && canvasRef.current) {
         setUseCanvasFallback(true);
@@ -161,11 +148,94 @@ export function CameraCapture({ onCapture, hint }: Props) {
 
   useEffect(() => () => stopStream(), [stopStream]);
 
+  // ── Full-height variant (Step 2 wizard) ───────────────────────────────────
+
+  if (fullHeight) {
+    return (
+      <div className="w-full">
+        {/* Idle: big orange tap target */}
+        {state === 'idle' && (
+          <button
+            type="button"
+            onClick={startCamera}
+            className="flex h-[52dvh] w-full flex-col items-center justify-center gap-5 rounded-3xl bg-gradient-to-br from-orange-400 to-orange-600 text-black shadow-2xl shadow-orange-500/20 active:scale-[0.98] transition-transform duration-100"
+            style={{ minHeight: '220px', WebkitTapHighlightColor: 'transparent' }}
+          >
+            <Camera className="size-16" />
+            <span className="text-2xl font-black tracking-wide">OPEN CAMERA</span>
+            <span className="text-sm font-medium opacity-60">Hold steady · point at dashboard</span>
+          </button>
+        )}
+
+        {/* Viewfinder — video always in DOM so videoRef is never null on iOS */}
+        {/* No overflow-hidden on container; border-radius applied to video itself */}
+        <div
+          className={`relative w-full rounded-3xl bg-black${state === 'active' ? ' h-[52dvh]' : ' hidden'}`}
+          style={state === 'active' ? { minHeight: '220px' } : undefined}
+        >
+          <video
+            ref={videoRef}
+            className={`absolute inset-0 h-full w-full rounded-3xl object-cover${useCanvasFallback ? ' invisible' : ''}`}
+            playsInline
+            muted
+            autoPlay
+            {...({ 'webkit-playsinline': '' } as Record<string, string>)}
+          />
+          <canvas
+            ref={canvasRef}
+            className={`absolute inset-0 h-full w-full rounded-3xl object-cover${useCanvasFallback ? '' : ' hidden'}`}
+          />
+          {/* iOS-style shutter button overlay */}
+          <div className="absolute bottom-5 left-0 right-0 flex justify-center">
+            <button
+              type="button"
+              onClick={capturePhoto}
+              className="flex size-[72px] items-center justify-center rounded-full border-4 border-white bg-transparent active:scale-90 transition-transform duration-100"
+              style={{ WebkitTapHighlightColor: 'transparent' }}
+            >
+              <div className="size-14 rounded-full bg-white" />
+            </button>
+          </div>
+        </div>
+
+        {/* Captured preview */}
+        {state === 'captured' && capturedUrl && (
+          <div className="relative w-full overflow-hidden rounded-3xl" style={{ height: '52dvh', minHeight: '220px' }}>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={capturedUrl} alt="Dashboard photo" className="h-full w-full object-cover" />
+            <button
+              type="button"
+              onClick={retake}
+              className="absolute right-3 top-3 rounded-full bg-black/60 p-2.5 active:scale-90 transition-transform"
+              style={{ WebkitTapHighlightColor: 'transparent' }}
+            >
+              <RotateCcw className="size-5 text-white" />
+            </button>
+          </div>
+        )}
+
+        {state === 'error' && (
+          <div className="space-y-3 rounded-2xl border border-red-500/20 bg-red-500/10 p-4">
+            <p className="text-sm text-red-400">{errorMsg}</p>
+            <button
+              type="button"
+              onClick={startCamera}
+              className="text-sm font-semibold text-orange-400 underline underline-offset-2"
+            >
+              Try again
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // ── Standard variant ──────────────────────────────────────────────────────
+
   return (
     <div className="space-y-3">
       {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
 
-      {/* Idle tap target */}
       {state === 'idle' && (
         <button
           type="button"
@@ -177,9 +247,8 @@ export function CameraCapture({ onCapture, hint }: Props) {
         </button>
       )}
 
-      {/* Viewfinder — video element always in DOM so ref is never null on iOS */}
+      {/* Viewfinder — video always in DOM */}
       <div className={state === 'active' ? 'space-y-3' : 'hidden'}>
-        {/* min-h ensures container never collapses to 0; no overflow:hidden that clips iOS video */}
         <div className="relative min-h-[240px] w-full rounded-xl bg-black" style={{ aspectRatio: '16/9' }}>
           <video
             ref={videoRef}
@@ -187,7 +256,6 @@ export function CameraCapture({ onCapture, hint }: Props) {
             playsInline
             muted
             autoPlay
-            // webkit-playsinline must be a real DOM attribute for iOS Safari
             {...({ 'webkit-playsinline': '' } as Record<string, string>)}
           />
           <canvas
